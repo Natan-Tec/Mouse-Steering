@@ -18,6 +18,14 @@ No Wine, confira o controle com `wine control joy.cpl`. O instalador coloca o us
 2. Rode `pip install vgamepad` e aceite a instalação do driver ViGEmBus.
 3. Abra `windows/mouse_volante.pyw`.
 
+### Se o mouse continuar mexendo no jogo
+1. Baixe o [Interception](https://github.com/oblitum/Interception/releases) e extraia.
+2. Abra o CMD como administrador na pasta `command line installer`, rode `install-interception.exe /install` e reinicie o PC.
+3. Copie `library\\x64\\interception.dll` (ou `x86`, se o seu Python for de 32 bits) para a pasta do `mouse_volante.pyw`.
+4. Abra o programa e confira se aparece **Modo: driver Interception**.
+
+Para remover: `install-interception.exe /uninstall` e reinicie. Alguns anti-cheats bloqueiam esse driver.
+
 ## Controles
 | Mouse / tecla | Ação |
 |---|---|

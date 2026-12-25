@@ -120,6 +120,80 @@ def thread_mouse():
         pass
 
 
+# ---------------- Driver Interception (opcional): segura o mouse antes do Windows ----------------
+# Precisa do driver instalado e do interception.dll (x64 ou x86, igual ao Python) nesta pasta
+class TRACO(ctypes.Structure):
+    _fields_ = [("state", w.USHORT), ("flags", w.USHORT), ("rolling", ctypes.c_short),
+                ("x", ctypes.c_int), ("y", ctypes.c_int), ("information", w.UINT)]
+
+
+BITS = {"esq": (0x01, 0x02), "dir": (0x04, 0x08), "meio": (0x10, 0x20),
+        "x1": (0x40, 0x80), "x2": (0x100, 0x200)}
+
+
+def abrir_interception():
+    try:
+        dll = ctypes.CDLL(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                       "interception.dll"))
+    except OSError:
+        return None, None
+    predicado = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int)
+    dll.interception_create_context.restype = ctypes.c_void_p
+    dll.interception_set_filter.argtypes = [ctypes.c_void_p, predicado, w.USHORT]
+    dll.interception_wait.argtypes = [ctypes.c_void_p]
+    dll.interception_receive.argtypes = [ctypes.c_void_p, ctypes.c_int,
+                                         ctypes.POINTER(TRACO), w.UINT]
+    dll.interception_send.argtypes = dll.interception_receive.argtypes
+    contexto = dll.interception_create_context()  # vazio se o driver não está instalado
+    return (dll, contexto) if contexto else (None, None)
+
+
+def tratar_traco(t):
+    """Atualiza o volante e diz se o traço ainda deve ser repassado ao Windows."""
+    global volante
+    with trava:
+        esconder = ligado and config["travar"]
+        if ligado and not t.flags & 1:  # movimento relativo
+            volante += t.x * config["sens"] / 100 / 600
+            volante = max(-1.0, min(1.0, volante))
+        if ligado and t.state & 0x400:  # rodinha
+            marchas.append(t.rolling > 0)
+        repassar = 0
+        for nome, (desce, sobe) in BITS.items():
+            if t.state & desce:
+                botoes.add(nome)
+                if esconder:
+                    escondidos.add(nome)
+                else:
+                    repassar |= desce
+            if t.state & sobe:
+                botoes.discard(nome)
+                if nome not in escondidos:
+                    repassar |= sobe
+                escondidos.discard(nome)
+    if not esconder:
+        return True
+    # escondendo: só deixa passar o soltar de um botão que o jogo já tinha recebido
+    t.state, t.rolling, t.x, t.y, t.flags = repassar, 0, 0, 0, 0
+    return repassar != 0
+
+
+def thread_interception(dll, contexto):
+    eh_mouse = ctypes.cast(dll.interception_is_mouse, dll.interception_set_filter.argtypes[1])
+    dll.interception_set_filter(contexto, eh_mouse, 0xFFFF)
+    traco = TRACO()
+    while True:
+        aparelho = dll.interception_wait(contexto)
+        if dll.interception_receive(contexto, aparelho, ctypes.byref(traco), 1) <= 0:
+            continue
+        repassar = True
+        try:
+            repassar = tratar_traco(traco)
+        finally:  # mesmo com erro, o mouse continua funcionando
+            if repassar:
+                dll.interception_send(contexto, aparelho, ctypes.byref(traco), 1)
+
+
 # ---------------- Controle virtual e atalhos ----------------
 B = vg.XUSB_BUTTON
 EXTRAS = {"meio": B.XUSB_GAMEPAD_A, "x1": B.XUSB_GAMEPAD_B, "x2": B.XUSB_GAMEPAD_Y}
@@ -231,7 +305,13 @@ def atualizar():
 
 
 janela.protocol("WM_DELETE_WINDOW", fechar)
-threading.Thread(target=thread_mouse, daemon=True).start()
+dll, contexto = abrir_interception()
+if contexto:
+    threading.Thread(target=thread_interception, args=(dll, contexto), daemon=True).start()
+else:
+    threading.Thread(target=thread_mouse, daemon=True).start()
+tk.Label(janela, fg="#666",
+         text="Modo: " + ("driver Interception" if contexto else "Windows (sem driver)")).pack()
 controle = threading.Thread(target=thread_controle, daemon=True)
 controle.start()
 atualizar()
