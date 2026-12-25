@@ -12,7 +12,7 @@ Testado no 18 Wheels of Steel Haulin'.
 No Wine, confira o controle com `wine control joy.cpl`. O instalador coloca o usuário no grupo `input`, o que permite a qualquer programa seu ler teclado e mouse. Touchpad não serve.
 
 ## Windows
-**Ainda não testado.**
+**Em ajuste.** A opção **Esconder o mouse do jogo enquanto ligado** ainda não foi confirmada em jogo. Se o jogo rodar como administrador, abra o programa também como administrador.
 
 1. Instale o Python.
 2. Rode `pip install vgamepad` e aceite a instalação do driver ViGEmBus.

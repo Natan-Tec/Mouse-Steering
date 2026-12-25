@@ -28,7 +28,7 @@ except Exception as e:
          "e aceite a instalacao do ViGEmBus.\n\n" + str(e))
 
 ARQ_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mouse_volante.json")
-config = {"sens": 100, "retorno": 0}
+config = {"sens": 100, "retorno": 0, "travar": 1}
 try:
     with open(ARQ_CONFIG) as f:
         config.update(json.load(f))
@@ -43,104 +43,81 @@ acel = freio = 0.0
 botoes = set()         # botoes do mouse pressionados
 marchas = []           # giros da rodinha pendentes
 
-# ---------------- Raw Input: le o mouse mesmo com o jogo prendendo o cursor ----------------
+# ---------------- Gancho do mouse: lê o mouse e, se marcado, esconde do jogo ----------------
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+user32.SetProcessDPIAware()  # posições em pixels reais, sem a escala do Windows
 LRESULT = ctypes.c_ssize_t
-WNDPROC = ctypes.WINFUNCTYPE(LRESULT, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
+HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, w.WPARAM, w.LPARAM)
 
 
-class WNDCLASS(ctypes.Structure):
-    _fields_ = [("style", w.UINT), ("lpfnWndProc", WNDPROC), ("cbClsExtra", ctypes.c_int),
-                ("cbWndExtra", ctypes.c_int), ("hInstance", w.HINSTANCE), ("hIcon", w.HICON),
-                ("hCursor", w.HANDLE), ("hbrBackground", w.HBRUSH),
-                ("lpszMenuName", w.LPCWSTR), ("lpszClassName", w.LPCWSTR)]
+class MSLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [("pt", w.POINT), ("mouseData", w.DWORD), ("flags", w.DWORD),
+                ("time", w.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
 
 
-class RAWINPUTDEVICE(ctypes.Structure):
-    _fields_ = [("usUsagePage", w.USHORT), ("usUsage", w.USHORT),
-                ("dwFlags", w.DWORD), ("hwndTarget", w.HWND)]
-
-
-class RAWINPUTHEADER(ctypes.Structure):
-    _fields_ = [("dwType", w.DWORD), ("dwSize", w.DWORD),
-                ("hDevice", w.HANDLE), ("wParam", w.WPARAM)]
-
-
-class BOTOES(ctypes.Structure):
-    _fields_ = [("flags", w.USHORT), ("data", w.USHORT)]
-
-
-class UNIAO(ctypes.Union):
-    _fields_ = [("ulButtons", w.ULONG), ("b", BOTOES)]
-
-
-class RAWMOUSE(ctypes.Structure):
-    _fields_ = [("usFlags", w.USHORT), ("u", UNIAO), ("ulRawButtons", w.ULONG),
-                ("lLastX", w.LONG), ("lLastY", w.LONG), ("ulExtra", w.ULONG)]
-
-
-class RAWINPUT(ctypes.Structure):
-    _fields_ = [("header", RAWINPUTHEADER), ("mouse", RAWMOUSE)]
-
-
-user32.DefWindowProcW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
-user32.DefWindowProcW.restype = LRESULT
-user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASS)]
-user32.CreateWindowExW.argtypes = [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, ctypes.c_int,
-                                   ctypes.c_int, ctypes.c_int, ctypes.c_int, w.HWND,
-                                   w.HMENU, w.HINSTANCE, w.LPVOID]
-user32.CreateWindowExW.restype = w.HWND
-user32.RegisterRawInputDevices.argtypes = [ctypes.POINTER(RAWINPUTDEVICE), w.UINT, w.UINT]
-user32.GetRawInputData.argtypes = [w.HANDLE, w.UINT, w.LPVOID, ctypes.POINTER(w.UINT), w.UINT]
-user32.GetRawInputData.restype = w.UINT
+user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, w.HINSTANCE, w.DWORD]
+user32.SetWindowsHookExW.restype = w.HHOOK
+user32.CallNextHookEx.argtypes = [w.HHOOK, ctypes.c_int, w.WPARAM, w.LPARAM]
+user32.CallNextHookEx.restype = LRESULT
+user32.GetCursorPos.argtypes = [ctypes.POINTER(w.POINT)]
 kernel32.GetModuleHandleW.argtypes = [w.LPCWSTR]
 kernel32.GetModuleHandleW.restype = w.HMODULE
 
-MAPA = {"esq": (0x01, 0x02), "dir": (0x04, 0x08), "meio": (0x10, 0x20),
-        "x1": (0x40, 0x80), "x2": (0x100, 0x200)}
+# mensagem: (botão, apertou)
+CLIQUES = {0x201: ("esq", True), 0x202: ("esq", False), 0x204: ("dir", True),
+           0x205: ("dir", False), 0x207: ("meio", True), 0x208: ("meio", False)}
+escondidos = set()  # botões cujo aperto o jogo não recebeu
+erro_gancho = False
 
 
-def wndproc(hwnd, msg, wp, lp):
+def gancho(codigo, msg, lp):
     global volante
-    if msg == 0x00FF:  # WM_INPUT
-        dados = RAWINPUT()
-        tam = w.UINT(ctypes.sizeof(dados))
-        lidos = user32.GetRawInputData(lp, 0x10000003, ctypes.byref(dados),
-                                       ctypes.byref(tam), ctypes.sizeof(RAWINPUTHEADER))
-        if lidos != 0xFFFFFFFF and dados.header.dwType == 0:
-            m = dados.mouse
-            flags = m.u.b.flags
-            with trava:
-                if ligado and not m.usFlags & 1:  # so movimento relativo
-                    # sens 100 = 600 pontos do mouse do centro ao batente
-                    volante += m.lLastX * config["sens"] / 100 / 600
-                    volante = max(-1.0, min(1.0, volante))
-                for nome, (desce, sobe) in MAPA.items():
-                    if flags & desce:
-                        botoes.add(nome)
-                    if flags & sobe:
-                        botoes.discard(nome)
-                if ligado and flags & 0x0800:  # rodinha
-                    marchas.append(ctypes.c_short(m.u.b.data).value > 0)
-    return user32.DefWindowProcW(hwnd, msg, wp, lp)
+    if codigo < 0:
+        return user32.CallNextHookEx(None, codigo, msg, lp)
+    info = ctypes.cast(lp, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
+    alto = info.mouseData >> 16
+    with trava:
+        esconder = ligado and config["travar"]
+        if msg == 0x200:  # movimento
+            atual = w.POINT()
+            if ligado and user32.GetCursorPos(ctypes.byref(atual)):
+                # sens 100 = 600 pixels do centro ao batente
+                volante += (info.pt.x - atual.x) * config["sens"] / 100 / 600
+                volante = max(-1.0, min(1.0, volante))
+        elif msg == 0x20A:  # rodinha
+            if ligado:
+                marchas.append(ctypes.c_short(alto).value > 0)
+        elif msg in CLIQUES or msg in (0x20B, 0x20C):
+            if msg in CLIQUES:
+                nome, apertou = CLIQUES[msg]
+            else:
+                nome, apertou = ("x1" if alto == 1 else "x2"), msg == 0x20B
+            if apertou:
+                botoes.add(nome)
+                if esconder:
+                    escondidos.add(nome)
+            else:
+                botoes.discard(nome)
+                # só esconde o soltar se o aperto foi escondido, para nada ficar preso
+                esconder = nome in escondidos
+                escondidos.discard(nome)
+    if esconder:
+        return 1  # não repassa ao Windows nem ao jogo
+    return user32.CallNextHookEx(None, codigo, msg, lp)
 
 
-ponteiro_wndproc = WNDPROC(wndproc)
+ponteiro_gancho = HOOKPROC(gancho)
 
 
 def thread_mouse():
-    inst = kernel32.GetModuleHandleW(None)
-    classe = WNDCLASS(lpfnWndProc=ponteiro_wndproc, hInstance=inst, lpszClassName="MouseVolante")
-    user32.RegisterClassW(ctypes.byref(classe))
-    hwnd = user32.CreateWindowExW(0, "MouseVolante", None, 0, 0, 0, 0, 0,
-                                  w.HWND(-3), None, inst, None)
-    disp = RAWINPUTDEVICE(1, 2, 0x100, hwnd)  # mouse, recebe mesmo em segundo plano
-    if not user32.RegisterRawInputDevices(ctypes.byref(disp), 1, ctypes.sizeof(disp)):
+    global erro_gancho
+    if not user32.SetWindowsHookExW(14, ponteiro_gancho, kernel32.GetModuleHandleW(None), 0):
+        erro_gancho = True
         return
     msg = w.MSG()
     while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-        user32.DispatchMessageW(ctypes.byref(msg))
+        pass
 
 
 # ---------------- Controle virtual e atalhos ----------------
@@ -221,6 +198,9 @@ def slider(texto, chave, minimo, maximo):
 
 slider("Sensibilidade do volante", "sens", 20, 300)
 slider("Volta ao centro sozinho (0 = nao volta)", "retorno", 0, 100)
+travar = tk.IntVar(value=config["travar"])
+tk.Checkbutton(janela, text="Esconder o mouse do jogo enquanto ligado", variable=travar,
+               command=lambda: config.update(travar=travar.get())).pack(pady=4)
 tk.Label(janela, justify="left", text=(
     "F8 liga/desliga    F9 centraliza    F10 fecha\n"
     "Esquerdo: acelera (RT)    Direito: freia (LT)\n"
@@ -242,8 +222,9 @@ def atualizar():
             pass
         janela.destroy()
         return
-    status.config(text="LIGADO" if ligado else "DESLIGADO (F8)",
-                  fg="#1a8f3c" if ligado else "#b00")
+    texto = "LIGADO" if ligado else "DESLIGADO (F8)"
+    status.config(text="Falha ao ler o mouse" if erro_gancho else texto,
+                  fg="#1a8f3c" if ligado and not erro_gancho else "#b00")
     x = 150 + volante * 145
     barra.coords(ponteiro, x - 4, 2, x + 4, 22)
     janela.after(30, atualizar)
